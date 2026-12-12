@@ -1,0 +1,46 @@
+%% Safe Failover, Pre-Promotion Fencing & Controlled Recovery Sequence
+
+sequenceDiagram
+    autonumber
+    participant Client as App Client
+    participant Proxy as HAProxy / Traffic Tier
+    participant DC1P as DC1 Primary
+    participant Witness as DC3 Quorum Witness
+    participant Ctrl as Safe Failover Controller
+    participant DC2C as DC2 Cross-DC Replica
+    participant DC2L as DC2 Local Replica
+
+    Note over Client,DC2L: Normal State — Single Authoritative Writer (DC1 Primary)
+    Client->>Proxy: Write key=X
+    Proxy->>DC1P: Forward SET key=X
+    DC1P-->>Proxy: +OK (Acknowledged)
+    DC1P--)DC2C: Async Replication Stream
+    DC2C--)DC2L: Local DC2 Replication Stream
+
+    Note over DC1P,Witness: Failure Event — DC1 Unreachable
+    Ctrl->>DC1P: Health probe (timeout)
+    Ctrl->>Witness: Query DC1 visibility & quorum lease
+    Witness-->>Ctrl: Confirm DC1 unreachable from DC3 (2-of-3 Quorum Met: DC2 + DC3)
+
+    rect rgb(60, 25, 25)
+        Note over Proxy,DC1P: MANDATORY PRE-PROMOTION FENCING
+        Ctrl->>Witness: Record fence lock for DC1 Primary (epoch+1)
+        Ctrl->>Proxy: Drain/disable DC1 backend & block writes to DC1 Primary
+        Ctrl->>DC1P: Attempt best-effort fence (REPLICAOF/read-only if reachable)
+    end
+
+    Note over Ctrl,DC2L: Controlled Promotion (Only After Fencing Confirmed)
+    Ctrl->>DC2C: REPLICAOF NO ONE (promote to authoritative writer)
+    DC2C-->>Ctrl: role:master confirmed
+    Ctrl->>DC2L: Verify replication link to promoted DC2C (local HA preserved)
+    Ctrl->>Proxy: Enable DC2C backend as active writer
+    Client->>Proxy: Write key=Y
+    Proxy->>DC2C: Forward SET key=Y
+    DC2C-->>Proxy: +OK
+
+    Note over DC1P,DC2C: Later — DC1 Restored (Zero Auto-Write Rule)
+    DC1P->>Proxy: Node boots (remains FENCED from client writes)
+    Ctrl->>DC1P: Force REPLICAOF DC2C 6379 (demote & resync)
+    DC2C--)DC1P: PSYNC / RDB Resync
+    Ctrl->>DC1P: Verify master_link_status=up & offset lag=0
+    Ctrl->>DC2C: Validate key consistency before any planned switchback

@@ -1,0 +1,29 @@
+# Environment & Local Secrets (keep .env.example committed)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.tfvars
+*credentials*
+*secret*
+
+# Database Backups & Persistence Artifacts
+backups/
+*.rdb
+*.aof
+
+# Python Cache
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Temporary & OS Files
+*.tmp
+*.log
+evidence/*.tmp
+.DS_Store
+Thumbs.db

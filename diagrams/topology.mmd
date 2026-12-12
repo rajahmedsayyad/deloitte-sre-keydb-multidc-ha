@@ -1,0 +1,67 @@
+%% Enterprise 20-Node Architecture & Local 4-Node PoC Topology (Phase 4 Isolation Fix)
+
+flowchart TB
+    subgraph PROD["ENTERPRISE PRODUCTION DESIGN (20 KeyDB Nodes + DC3 Witness)"]
+        direction TB
+        Clients["Production Clients (Cluster/Proxy SDK)"] --> GSLB["Global Traffic Manager (Route 53 / F5 GTM)"]
+        GSLB -->|"Active: 100% Writes & Reads"| P_DC1Proxy["DC1 Redundant Proxy Tier (HAProxy / Envoy)"]
+        GSLB -.->|"Only After Verified Quorum + Fencing"| P_DC2Proxy["DC2 Redundant Proxy Tier (HAProxy / Envoy)"]
+
+        subgraph P_DC3["DC3 — Independent 3rd Failure Domain"]
+            P_Witness["Quorum Witness & Fencing Authority"]
+        end
+
+        subgraph P_DC1["DC1 — Active Data Centre (10 Nodes: 5 Shards)"]
+            P_DC1_P["5 Primary Shards (Rack/AZ A & B, 50 GB logical/node)"]
+            P_DC1_R["5 Local Replicas (Anti-affinity Opposite Rack)"]
+            P_DC1Proxy --> P_DC1_P
+            P_DC1_P -->|"Intra-DC Async Replication"| P_DC1_R
+        end
+
+        subgraph P_DC2["DC2 — DR Standby Data Centre (10 Nodes: 5 Shards)"]
+            P_DC2_C["5 Cross-DC Replicas (Tier-1, 50 GB logical/node)"]
+            P_DC2_L["5 Local Replicas (Tier-2, 50 GB logical/node)"]
+            P_DC2Proxy -.-> P_DC2_C
+            P_DC2_C -->|"Chained Intra-DC Replication"| P_DC2_L
+        end
+
+        P_DC1_P -->|"Inter-DC Async Replication (WAN / mTLS)"| P_DC2_C
+        P_Witness -.->|"Health + Lease Check"| P_DC1_P
+        P_Witness -.->|"Quorum + Fence Gate"| P_DC2_C
+    end
+
+    subgraph POC["LOCAL DOCKER POC (4 KeyDB Nodes: Split Witness Networks)"]
+        direction LR
+        subgraph N_DC1["dc1_net + witness_dc1_net"]
+            K1["keydb-dc1-primary"]
+            K2["keydb-dc1-local"]
+            K1 -->|"Intra-DC Async"| K2
+        end
+
+        subgraph N_WAN["wan_net (ONLY KeyDB-to-KeyDB Inter-DC Path)"]
+            K1 -.->|"Inter-DC Async"| K3["keydb-dc2-cross"]
+        end
+
+        subgraph N_DC2["dc2_net + witness_dc2_net"]
+            K3 -->|"Chained (Verified Phase 3)"| K4["keydb-dc2-local"]
+        end
+
+        subgraph N_CTRL["DC3 & Routing (Bridges witness_dc1_net + witness_dc2_net)"]
+            W["dc3-witness (:18080)"]
+            HP["haproxy-router (:16379 / :18404)"]
+            EXP["redis-exporter (:19121)"]
+            HP --> K1
+            HP -.-> K2
+            HP -.-> K3
+            HP -.-> K4
+            W -.->|"Probes DC1 & DC2"| K1
+            W -.-> K3
+        end
+
+        subgraph N_MON["mon_net"]
+            PROM["Prometheus (:19090)"]
+            GRAF["Grafana (:13000)"]
+            EXP --> PROM --> GRAF
+            HP -->|":8404/metrics"| PROM
+        end
+    end

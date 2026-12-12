@@ -1,0 +1,186 @@
+{
+  "annotations": { "list": [] },
+  "description": "Local PoC Observability for Deloitte Assignment 1 (Simulated 4-node Multi-DC KeyDB + HAProxy). Panels distinguish [Native] exporter metrics from [Derived] PromQL metrics.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Derived] Count of KeyDB nodes returning redis_up == 1 (expected: 4).",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "yellow", "value": 3 }, { "color": "green", "value": 4 } ] }
+        }
+      },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "id": 1,
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "sum(redis_up)", "refId": "A" }],
+      "title": "[Derived] KeyDB Nodes Up (of 4)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Derived] Active nodes reporting role=\"master\" (expected: 1).",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 }, { "color": "red", "value": 2 } ] }
+        }
+      },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "id": 2,
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "count(redis_instance_info{role=\"master\"} == 1) or vector(0)", "refId": "A" }],
+      "title": "[Derived] Primary Availability (Expected: 1)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Native] HAProxy active writer backends in be_keydb_writers (expected: 1).",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        }
+      },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "id": 3,
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "haproxy_backend_active_servers{proxy=\"be_keydb_writers\"}", "refId": "A" }],
+      "title": "[Native] HAProxy Active Writers",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Derived] Count of replica upstream links reporting redis_master_link_up == 1 (expected: 3).",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "yellow", "value": 2 }, { "color": "green", "value": 3 } ] }
+        }
+      },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "id": 4,
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "sum(redis_master_link_up == 1) or vector(0)", "refId": "A" }],
+      "title": "[Derived] Healthy Replica Links (of 3)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Native] Node availability (redis_up) and current role per node from redis_instance_info.",
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 4 },
+      "id": 5,
+      "targets": [
+        { "expr": "redis_up", "legendFormat": "{{instance}} up", "refId": "A" },
+        { "expr": "redis_instance_info", "legendFormat": "{{instance}} ({{role}})", "refId": "B" }
+      ],
+      "title": "[Native] KeyDB Node Availability & Role",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Native] HAProxy server UP state (1=UP, 0=DOWN) per KeyDB backend.",
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 4 },
+      "id": 6,
+      "targets": [
+        { "expr": "haproxy_server_status{proxy=\"be_keydb_writers\",state=\"UP\"}", "legendFormat": "{{server}} UP", "refId": "A" }
+      ],
+      "title": "[Native] HAProxy Backend Server Health",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Native & Derived] Used memory bytes vs. maxmemory cap (64 MiB PoC).",
+      "fieldConfig": { "defaults": { "unit": "bytes" } },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 10 },
+      "id": 7,
+      "targets": [
+        { "expr": "redis_memory_used_bytes", "legendFormat": "{{instance}} used", "refId": "A" },
+        { "expr": "redis_memory_max_bytes", "legendFormat": "{{instance}} maxmemory", "refId": "B" }
+      ],
+      "title": "[Native] Memory Usage vs. maxmemory Cap",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Derived] Memory utilization ratio (redis_memory_used_bytes / redis_memory_max_bytes).",
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 } },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 10 },
+      "id": 8,
+      "targets": [
+        { "expr": "redis_memory_used_bytes / redis_memory_max_bytes", "legendFormat": "{{instance}}", "refId": "A" }
+      ],
+      "title": "[Derived] Memory Utilization (% of maxmemory)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Native] Connected replicas per node and upstream link status (1=up, 0=down).",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 17 },
+      "id": 9,
+      "targets": [
+        { "expr": "redis_connected_slaves", "legendFormat": "{{instance}} connected_slaves", "refId": "A" },
+        { "expr": "redis_master_link_up", "legendFormat": "{{instance}} master_link_up", "refId": "B" }
+      ],
+      "title": "[Native] Connected Replicas & Replication Link Status",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Native] Master & replica replication byte offsets.",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 17 },
+      "id": 10,
+      "targets": [
+        { "expr": "redis_master_repl_offset and on(instance) redis_instance_info{role=\"master\"}", "legendFormat": "{{instance}} (primary offset)", "refId": "A" },
+        { "expr": "redis_slave_repl_offset", "legendFormat": "{{instance}} (replica offset)", "refId": "B" }
+      ],
+      "title": "[Native] Replication Offsets (Primary vs. Replicas)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Native] Seconds since last replication I/O from upstream master (catches stalls before repl-timeout).",
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 24 },
+      "id": 11,
+      "targets": [
+        { "expr": "redis_master_last_io_seconds_ago", "legendFormat": "{{instance}} last_io_ago", "refId": "A" },
+        { "expr": "redis_connected_slave_lag_seconds", "legendFormat": "slave {{slave_ip}} ack_lag", "refId": "B" }
+      ],
+      "title": "[Native] Replication Lag Indicators (I/O Idle & ACK Lag Seconds)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Derived] Byte offset gap: primary master_repl_offset minus replica slave_repl_offset.",
+      "fieldConfig": { "defaults": { "unit": "bytes" } },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 24 },
+      "id": 12,
+      "targets": [
+        { "expr": "scalar(max(redis_master_repl_offset and on(instance) redis_instance_info{role=\"master\"})) - redis_slave_repl_offset", "legendFormat": "{{instance}} byte_lag", "refId": "A" }
+      ],
+      "title": "[Derived] Replication Offset Lag (Bytes Behind Primary)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus-keydb" },
+      "description": "[Derived & Native] Command throughput (rate) and connected clients.",
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 31 },
+      "id": 13,
+      "targets": [
+        { "expr": "rate(redis_commands_processed_total[30s])", "legendFormat": "{{instance}} cmds/sec [Derived]", "refId": "A" },
+        { "expr": "redis_connected_clients", "legendFormat": "{{instance}} clients [Native]", "refId": "B" }
+      ],
+      "title": "Workload Throughput [Derived] & Connected Clients [Native]",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["keydb", "deloitte", "sre", "poc"],
+  "time": { "from": "now-15m", "to": "now" },
+  "title": "Deloitte KeyDB Multi-DC HA PoC (Simulated)",
+  "uid": "deloitte-keydb-multidc"
+}

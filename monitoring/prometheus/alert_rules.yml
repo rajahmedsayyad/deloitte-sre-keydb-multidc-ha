@@ -1,0 +1,89 @@
+groups:
+  - name: keydb_multidc_ha_alerts
+    rules:
+      # 1. KeyDB Node Unavailable (Native metric: redis_up)
+      - alert: KeyDBNodeUnavailable
+        expr: redis_up == 0
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "KeyDB node {{ $labels.instance }} is DOWN"
+          description: "redis_up == 0 for {{ $labels.instance }} ({{ $labels.datacenter }}) for >10s."
+
+      # 2. Replica Disconnected (Native metric: redis_master_link_up)
+      - alert: KeyDBReplicaDisconnected
+        expr: redis_master_link_up == 0
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Replica {{ $labels.instance }} disconnected from master"
+          description: "redis_master_link_up == 0 on {{ $labels.instance }} (upstream {{ $labels.master_host }})."
+
+      # 3. Increasing master_last_io_seconds_ago (>2x repl-ping-replica-period 5s; catches stalls BEFORE 30s repl-timeout)
+      - alert: KeyDBReplicationIOStall
+        expr: redis_master_last_io_seconds_ago > 10
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Replication I/O stall on {{ $labels.instance }}"
+          description: "redis_master_last_io_seconds_ago is {{ $value }}s (>10s) on {{ $labels.instance }} even if link_up has not timed out yet."
+
+      # 4. Replication Lag (Derived byte-offset lag + native ACK lag seconds)
+      - alert: KeyDBReplicationLagHigh
+        expr: |
+          (
+            scalar(max(redis_master_repl_offset and on(instance) redis_instance_info{role="master"}))
+            - redis_slave_repl_offset
+          ) > 65536
+          or redis_connected_slave_lag_seconds > 5
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Replication lag elevated on {{ $labels.instance }}"
+          description: "Byte offset lag >64 KiB or slave ACK lag >5s detected."
+
+      # 5. Memory Threshold Exceeded (Derived utilization ratio >80% warning, >92% critical)
+      - alert: KeyDBMemoryThresholdExceeded
+        expr: (redis_memory_used_bytes / redis_memory_max_bytes) > 0.80 and redis_memory_max_bytes > 0
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memory usage >80% on {{ $labels.instance }}"
+          description: "Derived memory ratio is {{ $value | humanizePercentage }} of configured maxmemory."
+
+      - alert: KeyDBMemoryCritical
+        expr: (redis_memory_used_bytes / redis_memory_max_bytes) > 0.92 and redis_memory_max_bytes > 0
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "CRITICAL memory usage >92% on {{ $labels.instance }}"
+          description: "Immediate OOM / eviction risk on {{ $labels.instance }}."
+
+      # 6. No Active Primary (Derived count of role=master + HAProxy active writers)
+      - alert: KeyDBNoActivePrimary
+        expr: (count(redis_instance_info{role="master"} == 1) or vector(0)) == 0 or haproxy_backend_active_servers{proxy="be_keydb_writers"} == 0
+        for: 10s
+        labels:
+          severity: page
+        annotations:
+          summary: "CRITICAL: No active authoritative KeyDB primary available"
+          description: "Active primary count is 0 or HAProxy has 0 UP backends in be_keydb_writers."
+
+      # 7. Inter-DC Connectivity Failure (Does NOT rely only on master_link_up!)
+      - alert: KeyDBInterDCConnectivityFailure
+        expr: |
+          redis_master_link_up{instance="keydb-dc2-cross"} == 0
+          or redis_master_last_io_seconds_ago{instance="keydb-dc2-cross"} > 10
+          or redis_up{datacenter="dc2"} == 0
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Inter-DC replication/connectivity issue affecting {{ $labels.instance }}"
+          description: "Detected via link drop, I/O stall >10s on keydb-dc2-cross, or DC2 node unreachable."

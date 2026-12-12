@@ -1,0 +1,320 @@
+# =============================================================================
+# Deloitte SRE Assignment 1 - Phase 4: Multi-DC KeyDB + Monitoring Compose
+# Network Isolation Fix:
+#   - witness_dc1_net & witness_dc2_net separate DC1 and DC2 KeyDB containers.
+#   - ONLY deloitte_wan_net connects keydb-dc1-primary <-> keydb-dc2-cross.
+#   - mon_net isolates Prometheus, Grafana, and exporter scraping.
+# =============================================================================
+
+networks:
+  dc1_net:
+    name: deloitte_dc1_net
+    driver: bridge
+  dc2_net:
+    name: deloitte_dc2_net
+    driver: bridge
+  wan_net:
+    name: deloitte_wan_net
+    driver: bridge
+  witness_dc1_net:
+    name: deloitte_witness_dc1_net
+    driver: bridge
+  witness_dc2_net:
+    name: deloitte_witness_dc2_net
+    driver: bridge
+  mon_net:
+    name: deloitte_mon_net
+    driver: bridge
+
+volumes:
+  dc1_primary_data:
+  dc1_local_data:
+  dc2_cross_data:
+  dc2_local_data:
+  witness_data:
+  prometheus_data:
+  grafana_data:
+
+services:
+  # ---------------------------------------------------------------------------
+  # DC1 — Active Data Centre (Primary + Local Replica)
+  # ---------------------------------------------------------------------------
+  keydb-dc1-primary:
+    image: ${KEYDB_IMAGE}
+    container_name: keydb-dc1-primary
+    hostname: keydb-dc1-primary
+    command:
+      - "keydb-server"
+      - "/etc/keydb/keydb.conf"
+      - "--maxmemory"
+      - "${KEYDB_MAXMEMORY}"
+      - "--server-threads"
+      - "${KEYDB_SERVER_THREADS}"
+      - "--replica-announce-ip"
+      - "keydb-dc1-primary"
+    volumes:
+      - ./config/keydb.conf:/etc/keydb/keydb.conf:ro
+      - dc1_primary_data:/data
+    networks:
+      - dc1_net
+      - wan_net
+      - witness_dc1_net
+    healthcheck:
+      test: ["CMD", "keydb-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    mem_limit: ${KEYDB_MEM_LIMIT}
+    cpus: 0.50
+    restart: unless-stopped
+
+  keydb-dc1-local:
+    image: ${KEYDB_IMAGE}
+    container_name: keydb-dc1-local
+    hostname: keydb-dc1-local
+    command:
+      - "keydb-server"
+      - "/etc/keydb/keydb.conf"
+      - "--maxmemory"
+      - "${KEYDB_MAXMEMORY}"
+      - "--server-threads"
+      - "${KEYDB_SERVER_THREADS}"
+      - "--replicaof"
+      - "keydb-dc1-primary"
+      - "6379"
+      - "--replica-announce-ip"
+      - "keydb-dc1-local"
+    volumes:
+      - ./config/keydb.conf:/etc/keydb/keydb.conf:ro
+      - dc1_local_data:/data
+    networks:
+      - dc1_net
+      - witness_dc1_net
+    depends_on:
+      keydb-dc1-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "keydb-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    mem_limit: ${KEYDB_MEM_LIMIT}
+    cpus: 0.50
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # DC2 — Disaster Recovery Site (Cross-DC Replica + Chained Local Replica)
+  # ---------------------------------------------------------------------------
+  keydb-dc2-cross:
+    image: ${KEYDB_IMAGE}
+    container_name: keydb-dc2-cross
+    hostname: keydb-dc2-cross
+    command:
+      - "keydb-server"
+      - "/etc/keydb/keydb.conf"
+      - "--maxmemory"
+      - "${KEYDB_MAXMEMORY}"
+      - "--server-threads"
+      - "${KEYDB_SERVER_THREADS}"
+      - "--replicaof"
+      - "keydb-dc1-primary"
+      - "6379"
+      - "--replica-announce-ip"
+      - "keydb-dc2-cross"
+    volumes:
+      - ./config/keydb.conf:/etc/keydb/keydb.conf:ro
+      - dc2_cross_data:/data
+    networks:
+      - dc2_net
+      - wan_net
+      - witness_dc2_net
+    depends_on:
+      keydb-dc1-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "keydb-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    mem_limit: ${KEYDB_MEM_LIMIT}
+    cpus: 0.50
+    restart: unless-stopped
+
+  keydb-dc2-local:
+    image: ${KEYDB_IMAGE}
+    container_name: keydb-dc2-local
+    hostname: keydb-dc2-local
+    command:
+      - "keydb-server"
+      - "/etc/keydb/keydb.conf"
+      - "--maxmemory"
+      - "${KEYDB_MAXMEMORY}"
+      - "--server-threads"
+      - "${KEYDB_SERVER_THREADS}"
+      - "--replicaof"
+      - "keydb-dc2-cross"
+      - "6379"
+      - "--replica-announce-ip"
+      - "keydb-dc2-local"
+    volumes:
+      - ./config/keydb.conf:/etc/keydb/keydb.conf:ro
+      - dc2_local_data:/data
+    networks:
+      - dc2_net
+      - witness_dc2_net
+    depends_on:
+      keydb-dc2-cross:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "keydb-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    mem_limit: ${KEYDB_MEM_LIMIT}
+    cpus: 0.50
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # DC3 Witness (Simulated 3rd Failure Domain) & HAProxy Application Endpoint
+  # ---------------------------------------------------------------------------
+  dc3-witness:
+    image: ${WITNESS_IMAGE}
+    container_name: keydb-dc3-witness
+    hostname: dc3-witness
+    command: ["python", "/app/witness_server.py"]
+    environment:
+      - WITNESS_PORT=8080
+      - WITNESS_STATE_FILE=/data/witness_state.json
+    volumes:
+      - ./scripts/witness_server.py:/app/witness_server.py:ro
+      - witness_data:/data
+    ports:
+      - "127.0.0.1:${WITNESS_PORT}:8080"
+    networks:
+      - witness_dc1_net
+      - witness_dc2_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    mem_limit: 64m
+    cpus: 0.25
+    restart: unless-stopped
+
+  haproxy-router:
+    image: ${HAPROXY_IMAGE}
+    container_name: keydb-haproxy-router
+    hostname: haproxy-router
+    volumes:
+      - ./config/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "127.0.0.1:${HAPROXY_KEYDB_PORT}:6379"
+      - "127.0.0.1:${HAPROXY_STATS_PORT}:8404"
+    networks:
+      - witness_dc1_net
+      - witness_dc2_net
+      - mon_net
+    depends_on:
+      keydb-dc1-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8404/stats >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    mem_limit: 64m
+    cpus: 0.25
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Phase 4: Observability Stack (Exporter + Prometheus + Grafana)
+  # ---------------------------------------------------------------------------
+  redis-exporter:
+    image: ${REDIS_EXPORTER_IMAGE}
+    container_name: keydb-redis-exporter
+    hostname: redis-exporter
+    command:
+      - "--redis.addr="
+      - "--include-system-metrics"
+    ports:
+      - "127.0.0.1:${EXPORTER_PORT}:9121"
+    networks:
+      - witness_dc1_net
+      - witness_dc2_net
+      - mon_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9121/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    mem_limit: 64m
+    cpus: 0.25
+    restart: unless-stopped
+
+  prometheus:
+    image: ${PROMETHEUS_IMAGE}
+    container_name: keydb-prometheus
+    hostname: prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=24h"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT}:9090"
+    networks:
+      - mon_net
+    depends_on:
+      - redis-exporter
+      - haproxy-router
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/healthy"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    mem_limit: 256m
+    cpus: 0.50
+    restart: unless-stopped
+
+  grafana:
+    image: ${GRAFANA_IMAGE}
+    container_name: keydb-grafana
+    hostname: grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT}:3000"
+    networks:
+      - mon_net
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+    mem_limit: 256m
+    cpus: 0.50
+    restart: unless-stopped
