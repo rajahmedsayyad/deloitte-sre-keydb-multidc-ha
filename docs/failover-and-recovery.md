@@ -43,12 +43,20 @@ Consider a WAN fiber cut between DC1 and DC2 while both data centres are actuall
 4. **Protocol Safety Belt (`min-replicas-to-write`):** Configured on primaries (`min-replicas-to-write 1`, `min-replicas-max-lag 10`) so a completely isolated primary stops accepting writes within 10s. *(Caveat: documented operational trade-off if all replicas are simultaneously lost during a DC2 outage + local replica crash.)*
 
 ### PoC Fencing Implementation (Implemented in Phase 5)
-- `dc3-witness` holds the authoritative cluster epoch, active writer lease, and fence registry (`POST /fence`, `POST /quorum-check`).
+- `dc3-witness` holds the authoritative cluster epoch, active writer lease, and fence registry (`POST /fence`, `POST /authorize-promotion`).
 - Before issuing `REPLICAOF NO ONE` on `keydb-dc2-cross`:
-  1. Controller requests positive quorum confirmation from `dc3-witness` (both controller and `dc3-witness` must fail to reach `keydb-dc1-primary`).
-  2. Controller marks `keydb-dc1-primary` **FENCED** in `dc3-witness`.
-  3. Controller removes/drains `keydb-dc1-primary` from `haproxy-router` (or disconnects/pauses/demotes it if reachable) and verifies `haproxy-router` no longer routes writes to it.
-  4. **Only after fencing succeeds**, controller promotes `keydb-dc2-cross` (`REPLICAOF NO ONE`), verifies `keydb-dc2-local` replication stays `up` (or re-points it if using direct fan-out), and activates DC2 in `haproxy-router`.
+  1. Operator/controller confirms physical isolation or `docker stop` of `keydb-dc1-primary` (never promote while old primary is reachable as `role:master`).
+  2. Controller calls `POST /fence` on `dc3-witness` to record the fencing declaration and increment `epoch`.
+  3. Controller calls `POST /authorize-promotion`; Witness verifies `old_writer` is listed in `fenced_nodes`, `fenced_confirmed=true`, and `old_writer` is not reachable from DC3 as `role:master`.
+  4. **Only after fencing and authorization succeed**, controller promotes `keydb-dc2-cross` (`REPLICAOF NO ONE`), verifies `keydb-dc2-local` replication stays `up`, and validates `haproxy-router` (`be_keydb_writers`) alignment.
+
+#### PoC Fencing State Mechanics & Known Limitations
+- **`epoch`:** Monotonically increasing state counter incremented by both `POST /fence` and `POST /authorize-promotion` (currently at `epoch=9` after Phase 5 failovers and switchback).
+- **`authoritative_writer`:** Single writer name most recently authorized by `/authorize-promotion` (`keydb-dc1-primary` in steady state).
+- **`fenced_nodes` (Append-Only Historical Metadata):** `POST /fence` appends the target node name to `fenced_nodes`, and `/authorize-promotion` updates `authoritative_writer` **without removing** the newly promoted writer from `fenced_nodes`. Furthermore, the current Witness API (`scripts/witness_server.py`) has **no verified post-resynchronization `/unfence` endpoint or lifecycle**. As a result, after Test 2 (DC1 failover) and Test 3 (fenced switchback to DC1), live `/status` shows `authoritative_writer="keydb-dc1-primary"` while `fenced_nodes=["keydb-dc1-primary", "keydb-dc2-cross"]`.
+- **Presence in `fenced_nodes` != Active Isolation:** Finding `keydb-dc1-primary` inside `fenced_nodes` reflects **historical fencing audit metadata**, not active infrastructure isolation. A healthy returning node can only be distinguished by checking live probes (`role`, `master_link_status`) alongside `authoritative_writer` and `epoch`.
+- **Logical State vs. STONITH:** Calling `/fence` only persists JSON state in `/data/witness_state.json`; it does **not** perform STONITH, IPMI power-off, network ACL drops, or container shutdown. The PoC Witness alone does **not** provide physical fencing or production-grade split-brain prevention — real physical fencing requires out-of-band infrastructure action (container stop, SG revoke, NLB target removal, or VM power-off) plus boot-time fencing before KeyDB starts.
+- **`safe_failover.py` Candidate Refusal Impact:** Because `fenced_nodes` retains previously fenced nodes permanently, `scripts/safe_failover.py` refuses any candidate present in `fenced_nodes` (`candidate_fence_history` preflight failure) unless the operator explicitly passes `--allow-previously-fenced` (intended for verified resynced switchback or repeat failover tests). This is a **known operational limitation** of the PoC fencing lifecycle rather than a complete automated unfence design.
 
 ---
 
