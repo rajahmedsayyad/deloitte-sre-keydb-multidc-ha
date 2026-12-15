@@ -121,3 +121,14 @@ Full index in [evidence/README.md](evidence/README.md) and [docs/failure-test-re
 2. **Declaration-Only Witness Fencing & Historical `fenced_nodes`:** Local `dc3-witness` `/fence` records state only (not STONITH) and lacks a `/unfence` cleanup lifecycle (`fenced_nodes` retains `keydb-dc1-primary` and `keydb-dc2-cross` as historical metadata); real production requires out-of-band SG/NLB/Route 53/STONITH fencing and boot-time role verification.
 3. **No External Alert Receiver:** Prometheus rules are verified in `/api/v1/alerts`; Alertmanager/Slack/PagerDuty delivery is not configured locally.
 4. **No Cloud Deployment:** AWS Multi-Region 20-node and S3 CRR designs are documentation only — zero AWS resources or charges were created.
+
+---
+
+## 8. Cleanup & Destructive-Operation Warnings
+
+```powershell
+# Stop containers cleanly while keeping all 7 named Docker volumes intact
+docker-compose down
+```
+
+- **Destructive Warning:** Never pass `-v` (`docker-compose down -v`) against an active cluster or backup volume; `-v` permanently deletes `dc1_primary_data`, `dc1_local_data`, `dc2_cross_data`, `dc2_local_data`, `witness_data`, `prometheus_data`, and `grafana_data`. Local `backups/` files remain on disk unless deleted manually.

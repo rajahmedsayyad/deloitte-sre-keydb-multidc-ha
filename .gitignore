@@ -27,3 +27,6 @@ __pycache__/
 evidence/*.tmp
 .DS_Store
 Thumbs.db
+
+# Personal Study Material (exclude from submission repo)
+study-material/
